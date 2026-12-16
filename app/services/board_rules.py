@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 TZ = timezone(timedelta(hours=7))
-COLORS = {"yellow", "pink", "blue"}
+COLORS = {"yellow", "pink", "blue", "green", "orange", "purple", "white"}
 _seq = itertools.count(1)
 
 

@@ -4,10 +4,12 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
+from app.core.database import get_db
 from app.routers.auth import current_user
 from app.services import board_rules as rules
-from app.services.mock_data_service import data, find_project
+from app.services import repository
 
 router = APIRouter(tags=["Cards"], dependencies=[Depends(current_user)])
 
@@ -16,25 +18,25 @@ _STATUS = {"unknown_event": 404, "unknown_card": 404, "target_card_not_found": 4
            "invalid_request": 422}
 
 
-def run(fn, *args):
+def mutate(db: Session, project: dict | None, fn, *args, missing: str = "unknown_event"):
+    """ใช้กฎกับ dict ของโครงการแล้วบันทึกลง DB (ถ้ากฎโยน error จะ rollback และตอบรหัสให้หน้าเว็บ)"""
+    if project is None:
+        db.rollback()
+        raise HTTPException(status_code=404, detail=missing)
     try:
-        return fn(*args)
+        result = fn(project, *args)
     except rules.RuleError as e:
+        db.rollback()
         raise HTTPException(status_code=_STATUS.get(e.code, 400), detail=e.code)
+    repository.save_project(db, project)
+    return result
 
 
-def project_of_event(event_id: str) -> dict:
-    for p in data["projects"]:
-        if any(e["event_id"] == event_id for e in p.get("events", [])):
-            return p
-    raise HTTPException(status_code=404, detail="unknown_event")
-
-
-def project_of_board(project_id: str, board_id: str) -> dict:
-    p = find_project(project_id)
-    if p is None:
-        raise HTTPException(status_code=404, detail="project_not_found")
-    if p["board_state"].get("board_id") != board_id:
+def board_project(db: Session, project_id: str, board_id: str) -> dict | None:
+    """โหลดโครงการแบบล็อกแถว คืน None ถ้าไม่มีโครงการหรือกระดาน"""
+    p = repository.get_project(db, project_id, for_update=True)
+    if p is None or p["board_state"].get("board_id") != board_id:
+        db.rollback()
         raise HTTPException(status_code=404, detail="board_not_found")
     return p
 
@@ -63,31 +65,37 @@ class AddCardBody(BaseModel):
 
 
 @router.post("/events/{event_id}/decision")
-def decision(event_id: str, body: DecisionBody, user: str = Depends(current_user)):
-    p = project_of_event(event_id)
-    new = run(rules.decide, p, event_id, body.decision, user)
+def decision(event_id: str, body: DecisionBody, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    p = repository.get_project_of_event(db, event_id, for_update=True)
+    new = mutate(db, p, rules.decide, event_id, body.decision, user)
     return {"ok": True, "event_id": new["event_id"], "supersedes": event_id, "status": new["status"]}
 
 
 @router.post("/events/{event_id}/correct")
-def correct_event(event_id: str, body: CorrectBody, user: str = Depends(current_user)):
-    run(rules.correct, project_of_event(event_id), event_id, body.column_id, body.text, user)
+def correct_event(event_id: str, body: CorrectBody, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    p = repository.get_project_of_event(db, event_id, for_update=True)
+    mutate(db, p, rules.correct, event_id, body.column_id, body.text, user)
     return {"ok": True}
 
 
 @router.post("/events/{event_id}/merge")
-def merge_event(event_id: str, body: MergeBody, user: str = Depends(current_user)):
-    run(rules.merge, project_of_event(event_id), event_id, body.target_card_id, user)
+def merge_event(event_id: str, body: MergeBody, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    p = repository.get_project_of_event(db, event_id, for_update=True)
+    mutate(db, p, rules.merge, event_id, body.target_card_id, user)
     return {"ok": True}
 
 
 @router.patch("/projects/{project_id}/boards/{board_id}/cards/{card_id}")
-def edit_card(project_id: str, board_id: str, card_id: str, body: CorrectBody, user: str = Depends(current_user)):
-    run(rules.edit_card, project_of_board(project_id, board_id), card_id, body.column_id, body.text, user)
+def edit_card(project_id: str, board_id: str, card_id: str, body: CorrectBody,
+              user: str = Depends(current_user), db: Session = Depends(get_db)):
+    p = board_project(db, project_id, board_id)
+    mutate(db, p, rules.edit_card, card_id, body.column_id, body.text, user)
     return {"ok": True}
 
 
 @router.post("/projects/{project_id}/boards/{board_id}/cards")
-def add_card(project_id: str, board_id: str, body: AddCardBody, user: str = Depends(current_user)):
-    run(rules.add_card, project_of_board(project_id, board_id), body.column_id, body.text, body.color, user)
+def add_card(project_id: str, board_id: str, body: AddCardBody,
+             user: str = Depends(current_user), db: Session = Depends(get_db)):
+    p = board_project(db, project_id, board_id)
+    mutate(db, p, rules.add_card, body.column_id, body.text, body.color, user)
     return {"ok": True}

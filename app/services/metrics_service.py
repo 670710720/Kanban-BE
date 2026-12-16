@@ -32,9 +32,17 @@ def effective_events(events: list[dict]) -> list[dict]:
     return [e for e in events if e["event_id"] not in superseded]
 
 
+def _roles(columns) -> dict:
+    """role ของแต่ละคอลัมน์: waiting = ยังไม่เริ่ม / active = กำลังทำ (นับ WIP) / done = เสร็จ
+    ถ้าข้อมูลไม่มี role ให้ใช้ตำแหน่ง (แรก = waiting, ท้าย = done, ที่เหลือ = active)"""
+    out = {}
+    for i, c in enumerate(columns):
+        out[c["column_id"]] = c.get("role") or ("waiting" if i == 0 else "done" if i == len(columns) - 1 else "active")
+    return out
+
+
 def _replay(events, columns, as_of):
-    first = columns[0]["column_id"]
-    last = columns[-1]["column_id"]
+    roles = _roles(columns)
     applied = [e for e in effective_applied(events) if _d(e["occurred_at"]) <= as_of]
     first_day = _d(applied[0]["occurred_at"]) if applied else None
     cards: dict[str, dict] = {}
@@ -44,7 +52,7 @@ def _replay(events, columns, as_of):
         if e["type"] == "NEW":
             c = {"id": e["card_id"], "text": e.get("text_after") or "", "col": e.get("to_column_id"),
                  "state": "active", "start": None, "done": None, "start_known": True, "log": []}
-            if e.get("to_column_id") != first and d == first_day:
+            if roles.get(e.get("to_column_id")) != "waiting" and d == first_day:
                 c["start_known"] = False  # อยู่ในงานกำลังทำตั้งแต่ภาพแรก ไม่รู้วันเริ่มจริง
             cards[e["card_id"]] = c
         if c is None:
@@ -58,9 +66,9 @@ def _replay(events, columns, as_of):
             c["text"] = e.get("text_after") or c["text"]
         if e["type"] == "REMOVED":
             c["state"] = "removed"
-        if c["col"] != first and not c["start"]:
+        if roles.get(c["col"]) != "waiting" and not c["start"]:
             c["start"] = d
-        if c["col"] == last and c["state"] == "active":
+        if roles.get(c["col"]) == "done" and c["state"] == "active":
             c["done"] = c["done"] or d
         else:
             c["done"] = None
@@ -87,7 +95,8 @@ def _p85(values):
 
 def compute_metrics(events, columns, as_of, board_state=None, cfd_days=14, weeks=3) -> dict:
     cards = _replay(events, columns, as_of)
-    wip_cols = [c["column_id"] for c in columns[1:-1]]
+    roles = _roles(columns)
+    wip_cols = [c["column_id"] for c in columns if roles[c["column_id"]] == "active"]
     active = [c for c in cards if c["state"] == "active"]
 
     def count_in(col, day):
@@ -161,4 +170,32 @@ def compute_metrics(events, columns, as_of, board_state=None, cfd_days=14, weeks
         "cycle_time_samples": len(samples), "stuck_threshold_days": threshold,
         "stuck_threshold_source": "sle" if use_sle else "default", "stuck": stuck,
         "bottleneck_column_id": bottleneck_column_id, "bottleneck_basis": bottleneck_basis, "cfd": cfd,
+    }
+
+
+def health_summary(project: dict, as_of: str) -> dict:
+    """ฟิลด์สรุปต่อโครงการสำหรับหน้าภาพรวม คำนวณสดจากข้อมูล (ไม่ใช้ค่าที่เก็บไว้)
+    health: no_data = ยังไม่เคยส่งภาพ / red = วันที่ไม่ส่งภาพหรือไม่ขยับ >= 6 / yellow = >= 3 / green = น้อยกว่านั้น"""
+    columns = project["boards"][0]["columns"]
+    snaps = [s["taken_at"][:10] for s in project.get("snapshots", []) if s.get("status") == "processed"]
+    applied = effective_applied(project.get("events", []))
+    last_snap = max(snaps) if snaps else None
+    last_move = max((_d(e["occurred_at"]) for e in applied), default=None)
+    last_col_move = max((_d(e["occurred_at"]) for e in applied if e["type"] == "MOVED"), default=None)
+    ds = diff_days(last_snap, as_of) if last_snap else None
+    dm = diff_days(last_move, as_of) if last_move else None
+    cards = [c for c in project.get("board_state", {}).get("cards", []) if c.get("state") == "active"]
+    by_col = {c["column_id"]: sum(1 for x in cards if x["column_id"] == c["column_id"]) for c in columns}
+    wip = sum(by_col[c["column_id"]] for c in columns if c.get("role") == "active")
+    pending = sum(1 for e in effective_events(project.get("events", [])) if e.get("status") == "proposed")
+    if ds is None:
+        health = "no_data"
+    else:
+        worst = max(ds, dm if dm is not None else 0)
+        health = "red" if worst >= 6 else "yellow" if worst >= 3 else "green"
+    return {
+        "last_snapshot_date": last_snap, "days_since_snapshot": ds,
+        "last_movement_date": last_move, "days_since_movement": dm,
+        "last_column_move_date": last_col_move, "pending_review_count": pending,
+        "wip": wip, "active_cards": len(cards), "cards_by_column": by_col, "health": health,
     }
