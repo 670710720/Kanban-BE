@@ -1,19 +1,10 @@
+"""GET /projects/{pid}/events (ต้องล็อกอิน) ส่วนตัดสิน/แก้/รวม event ย้ายไป cards.py แล้ว"""
+from fastapi import APIRouter, Depends, HTTPException
 
-from fastapi import APIRouter, HTTPException
+from app.routers.auth import current_user
+from app.services.mock_data_service import NotFoundError, list_project_events
 
-from app.schemas.events import (
-    EventDecisionRequest,
-    EventDecisionResponse,
-)
-
-from app.services.mock_data_service import (
-    ConflictError,
-    NotFoundError,
-    decide_event,
-    list_project_events,
-)
-
-router = APIRouter(tags=["Events"])
+router = APIRouter(tags=["Events"], dependencies=[Depends(current_user)])
 
 
 @router.get("/projects/{project_id}/events")
@@ -22,20 +13,3 @@ def read_project_events(project_id: str):
         return list_project_events(project_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-
-
-@router.post(
-    "/events/{event_id}/decision",
-    response_model=EventDecisionResponse
-)
-def review_event(event_id: str, body: EventDecisionRequest):
-    try:
-        return decide_event(
-            event_id,
-            body.decision,
-            body.reviewer
-        )
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))

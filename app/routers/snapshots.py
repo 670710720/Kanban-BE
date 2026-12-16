@@ -1,19 +1,17 @@
-"""POST /projects/{pid}/boards/{bid}/snapshots (อัปโหลดภาพ), GET /snapshots/{id}/status,
-POST /events/{id}/merge (ปฏิเสธ NEW แล้วรวมเข้ากับการ์ดเดิม)
+"""POST /projects/{pid}/boards/{bid}/snapshots (อัปโหลดภาพ), GET /snapshots/{id}/status
 
 ส่วนประมวลผลภาพยังเป็นตัวจำลอง: เก็บไฟล์ไว้แล้วให้สถานะค่อย ๆ เดินตามเวลา
 จุดที่ต้องเปลี่ยนเป็นงาน track 2 ทำเครื่องหมาย TODO(track2) ไว้"""
 import time
 import uuid
-from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel
 
 from app.routers.auth import current_user
-from app.services.mock_data_service import ConflictError, NotFoundError, data, find_project
+from app.services import board_rules
+from app.services.mock_data_service import find_project
 
 router = APIRouter(tags=["Snapshots"], dependencies=[Depends(current_user)])
 
@@ -34,9 +32,12 @@ async def upload_snapshot(project_id: str, board_id: str, file: UploadFile = Fil
     if len(content) > MAX_BYTES:
         raise HTTPException(status_code=413, detail="file_too_large")
     try:
-        datetime.fromisoformat(taken_at.replace("Z", "+00:00"))
+        taken = board_rules.parse_time(taken_at)
     except ValueError:
         raise HTTPException(status_code=422, detail="bad_taken_at")
+    latest = board_rules.latest_taken_at(p)
+    if latest and taken <= board_rules.parse_time(latest):
+        raise HTTPException(status_code=409, detail="stale_base")  # ภาพไม่ใหม่กว่าภาพล่าสุดของกระดาน
 
     snapshot_id = f"snap-{uuid.uuid4().hex[:12]}"
     UPLOAD_DIR.mkdir(exist_ok=True)
@@ -60,39 +61,3 @@ def snapshot_status(snapshot_id: str):
     stage = 1 if t < 1 else 2 if t < 2.5 else 3 if t < 4 else 4
     steps = ["done" if i < stage else "running" if i == stage else "waiting" for i in range(4)]
     return {"state": "done" if stage == 4 else "processing", "steps": steps, "warnings": []}
-
-
-class MergeBody(BaseModel):
-    target_card_id: str
-    reviewer: str = "me"
-
-
-@router.post("/events/{event_id}/merge")
-def merge_new_into_card(event_id: str, body: MergeBody, user: str = Depends(current_user)):
-    project, old = None, None
-    for p in data["projects"]:
-        for e in p.get("events", []):
-            if e["event_id"] == event_id:
-                project, old = p, e
-    if old is None:
-        raise HTTPException(status_code=404, detail="unknown_event")
-    if old.get("type") != "NEW":
-        raise HTTPException(status_code=422, detail="only_new_can_be_merged")
-    events = project["events"]
-    if any(e.get("supersedes") == event_id for e in events):
-        raise HTTPException(status_code=409, detail="event_already_reviewed")
-    cards = project["board_state"]["cards"]
-    target = next((c for c in cards if c["card_id"] == body.target_card_id), None)
-    if target is None:
-        raise HTTPException(status_code=404, detail="target_card_not_found")
-
-    now = datetime.now(timezone(timedelta(hours=7))).isoformat()
-    new = deepcopy(old)
-    new.update({"event_id": f"{event_id}-r", "status": "rejected", "supersedes": event_id, "recorded_at": now,
-                # reviewer มาจากบัญชีที่ล็อกอิน ไม่ใช้ค่าที่หน้าเว็บส่งมา
-                "decision": {"source": "human_confirmed", "reviewer": user, "reviewed_at": now}})
-    events.append(new)
-    project["board_state"]["cards"] = [c for c in cards if c["card_id"] != old.get("card_id")]
-    target["last_seen_snapshot_id"] = old.get("snapshot_id")
-    target["last_seen_at"] = old.get("occurred_at")
-    return {"ok": True}

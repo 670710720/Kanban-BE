@@ -39,10 +39,12 @@ def portfolio():
     rows = []
     for p in data["projects"]:
         m = _metrics(p)
+        names = {c["column_id"]: c.get("name", c["column_id"]) for c in _columns(p)}
         pending = sum(1 for e in effective_events(p.get("events", [])) if e.get("status") == "proposed")
         rows.append({
             "project_id": p["project_id"], "name": p["name"], **p.get("summary", {}),
-            "pending_review_count": pending, "wip": m["wip_total"], "done_total": m["done_total"],
+            "pending_review_count": pending, "wip": m["wip_total"],
+            "wip_by_column": [{**w, "name": names.get(w["column_id"], w["column_id"])} for w in m["wip_by_column"]], "done_total": m["done_total"],
             "done_last_7d": m["throughput_per_week"],
             "throughput_weekly": [w["count"] for w in m["throughput_weekly"]],
             "stuck_count": len(m["stuck"]),
