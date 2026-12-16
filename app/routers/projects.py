@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -27,8 +28,85 @@ def _metrics(project: dict) -> dict:
 
 @router.get("/projects")
 def list_projects(db: Session = Depends(get_db)):
-    return [{"project_id": p["project_id"], "name": p["name"], "boards": p["boards"]}
+    return [{"project_id": p["project_id"], "name": p["name"], "due_date": p["due_date"],
+             "completed_at": p["completed_at"], "boards": p["boards"]}
             for p in repository.list_projects(db)]
+
+
+class NewProject(BaseModel):
+    name: str
+    due_date: str | None = None
+
+
+class EditProject(BaseModel):
+    name: str | None = None
+    due_date: str | None = None
+
+
+def _clean(name: str | None) -> str | None:
+    name = (name or "").strip()
+    return name or None
+
+
+def _check_date(d: str | None):
+    if d:
+        try:
+            datetime.strptime(d, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=422, detail="invalid_request")
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+@router.post("/projects")
+def create_project(body: NewProject, db: Session = Depends(get_db)):
+    name = _clean(body.name)
+    if name is None:
+        raise HTTPException(status_code=422, detail="invalid_request")
+    _check_date(body.due_date)
+    if repository.name_taken(db, name):
+        raise HTTPException(status_code=409, detail="duplicate_name")
+    return {"project_id": repository.create_project(db, name, body.due_date), "name": name}
+
+
+@router.patch("/projects/{project_id}")
+def edit_project(project_id: str, body: EditProject, db: Session = Depends(get_db)):
+    name = _clean(body.name)
+    if body.name is not None and name is None:
+        raise HTTPException(status_code=422, detail="invalid_request")
+    _check_date(body.due_date)
+    if name and repository.name_taken(db, name, except_id=project_id):
+        raise HTTPException(status_code=409, detail="duplicate_name")
+    values = {"due_date": body.due_date}
+    if name:
+        values["name"] = name
+    if not repository.update_project(db, project_id, **values):
+        raise HTTPException(status_code=404, detail="project_not_found")
+    return {"ok": True}
+
+
+@router.delete("/projects/{project_id}")
+def delete_project(project_id: str, db: Session = Depends(get_db)):
+    # ซ่อนแทนการลบจริง เพราะ event log ใช้ในงานวิจัย
+    if not repository.update_project(db, project_id, deleted_at=_now()):
+        raise HTTPException(status_code=404, detail="project_not_found")
+    return {"ok": True}
+
+
+@router.post("/projects/{project_id}/complete")
+def complete_project(project_id: str, db: Session = Depends(get_db)):
+    if not repository.update_project(db, project_id, completed_at=_now()):
+        raise HTTPException(status_code=404, detail="project_not_found")
+    return {"ok": True}
+
+
+@router.post("/projects/{project_id}/reopen")
+def reopen_project(project_id: str, db: Session = Depends(get_db)):
+    if not repository.update_project(db, project_id, completed_at=None):
+        raise HTTPException(status_code=404, detail="project_not_found")
+    return {"ok": True}
 
 
 @router.get("/projects/{project_id}/metrics")

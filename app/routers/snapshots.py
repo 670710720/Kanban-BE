@@ -29,6 +29,9 @@ async def upload_snapshot(project_id: str, board_id: str, file: UploadFile = Fil
     if p is None or all(b["board_id"] != board_id for b in p["boards"]):
         db.rollback()
         raise HTTPException(status_code=404, detail="board_not_found")
+    if p.get("completed_at"):
+        db.rollback()
+        raise HTTPException(status_code=409, detail="project_completed")
     if file.content_type not in ALLOWED:
         raise HTTPException(status_code=415, detail="only_jpeg_or_png")
     content = await file.read()

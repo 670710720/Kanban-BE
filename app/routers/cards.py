@@ -23,6 +23,9 @@ def mutate(db: Session, project: dict | None, fn, *args, missing: str = "unknown
     if project is None:
         db.rollback()
         raise HTTPException(status_code=404, detail=missing)
+    if project.get("completed_at"):
+        db.rollback()
+        raise HTTPException(status_code=409, detail="project_completed")
     try:
         result = fn(project, *args)
     except rules.RuleError as e:

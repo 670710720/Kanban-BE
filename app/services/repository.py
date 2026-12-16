@@ -47,6 +47,8 @@ def _build(db: Session, proj: Project, for_update: bool) -> dict:
     return {
         "project_id": proj.project_id,
         "name": proj.name,
+        "due_date": proj.due_date.isoformat() if proj.due_date else None,
+        "completed_at": _iso(proj.completed_at) if proj.completed_at else None,
         "boards": [
             {"board_id": b.board_id, "name": b.name,
              "columns": [{"column_id": c.column_id, "name": c.name, "role": c.role}
@@ -60,12 +62,17 @@ def _build(db: Session, proj: Project, for_update: bool) -> dict:
 
 
 def list_projects(db: Session) -> list[dict]:
-    return [_build(db, p, False) for p in db.scalars(select(Project).order_by(Project.project_id)).all()]
+    q = select(Project).where(Project.deleted_at.is_(None)).order_by(Project.project_id)
+    return [_build(db, p, False) for p in db.scalars(q).all()]
 
 
 def get_project(db: Session, project_id: str, for_update: bool = False) -> dict | None:
     proj = db.get(Project, project_id)
-    return _build(db, proj, for_update) if proj else None
+    if proj is None or proj.deleted_at is not None:
+        return None
+    if for_update:
+        db.refresh(proj, with_for_update=True)  # ล็อกแถวโครงการด้วย กันกดปิดโครงการพร้อมกับแก้กระดาน
+    return _build(db, proj, for_update)
 
 
 def get_project_of_event(db: Session, event_id: str, for_update: bool = False) -> dict | None:
@@ -98,3 +105,55 @@ def save_project(db: Session, project: dict) -> None:
     except Exception:
         db.rollback()
         raise
+
+
+# ---------- จัดการตัวโครงการ ----------
+DEFAULT_COLUMNS = [
+    ("col-backlog", "Backlog", "waiting"), ("col-todo", "To Do", "waiting"),
+    ("col-doing", "Doing", "active"), ("col-review", "Review", "active"), ("col-done", "Done", "done"),
+]
+
+
+def name_taken(db: Session, name: str, except_id: str | None = None) -> bool:
+    q = select(Project.project_id).where(Project.name == name, Project.deleted_at.is_(None))
+    return any(pid != except_id for pid in db.scalars(q).all())
+
+
+def create_project(db: Session, name: str, due_date: str | None) -> str:
+    """สร้างโครงการ + กระดาน 1 ใบ (5 คอลัมน์มาตรฐาน) ที่ยังว่าง"""
+    from datetime import date
+    pid = f"prj-{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+    bid = f"board-{pid}"
+    try:
+        db.add(Project(project_id=pid, name=name, due_date=date.fromisoformat(due_date) if due_date else None))
+        db.flush()  # ให้ projects ถูกสร้างก่อน boards (มี foreign key)
+        db.add(Board(board_id=bid, project_id=pid, name=f"กระดาน {name}",
+                     state={"project_id": pid, "board_id": bid, "as_of_snapshot_id": None,
+                            "recent_snapshots": [], "cards": []}))
+        db.flush()
+        for i, (cid, cname, role) in enumerate(DEFAULT_COLUMNS):
+            db.add(BoardColumn(board_id=bid, column_id=cid, name=cname, role=role, position=i))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return pid
+
+
+def update_project(db: Session, project_id: str, **values) -> bool:
+    """values: name, due_date (ISO หรือ None), completed_at, deleted_at"""
+    from datetime import date
+    proj = db.get(Project, project_id)
+    if proj is None or proj.deleted_at is not None:
+        db.rollback()
+        return False
+    if "name" in values and values["name"] is not None:
+        proj.name = values["name"]
+    if "due_date" in values:
+        d = values["due_date"]
+        proj.due_date = date.fromisoformat(d) if d else None
+    for k in ("completed_at", "deleted_at"):
+        if k in values:
+            setattr(proj, k, values[k])
+    db.commit()
+    return True
