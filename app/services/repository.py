@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Board, BoardColumn, Event, Project, Snapshot
+from app.models import Board, BoardColumn, BoardMemory, Event, Project, Snapshot
 
 
 def _iso(dt: datetime) -> str:
@@ -95,12 +95,15 @@ def save_project(db: Session, project: dict) -> None:
                 db.add(Event(event_id=e["event_id"], project_id=pid, payload=deepcopy(e),
                              created_at=_parse(e.get("recorded_at") or datetime.now(timezone.utc).isoformat())))
 
-        have_s = set(db.scalars(select(Snapshot.snapshot_id).where(Snapshot.project_id == pid)).all())
+        have_s = {r.snapshot_id: r for r in db.scalars(select(Snapshot).where(Snapshot.project_id == pid)).all()}
         bid = project["boards"][0]["board_id"]
         for s in project["snapshots"]:
-            if s["snapshot_id"] not in have_s:
+            row = have_s.get(s["snapshot_id"])
+            if row is None:
                 db.add(Snapshot(snapshot_id=s["snapshot_id"], project_id=pid, board_id=bid,
                                 taken_at=_parse(s["taken_at"]), status=s["status"]))
+            elif row.status != s["status"]:
+                row.status = s["status"]  # เช่น processing -> processed / failed
         db.commit()
     except Exception:
         db.rollback()
@@ -128,8 +131,8 @@ def create_project(db: Session, name: str, due_date: str | None) -> str:
         db.add(Project(project_id=pid, name=name, due_date=date.fromisoformat(due_date) if due_date else None))
         db.flush()  # ให้ projects ถูกสร้างก่อน boards (มี foreign key)
         db.add(Board(board_id=bid, project_id=pid, name=f"กระดาน {name}",
-                     state={"project_id": pid, "board_id": bid, "as_of_snapshot_id": None,
-                            "recent_snapshots": [], "cards": []}))
+                     state={"schema_version": "1.0", "project_id": pid, "board_id": bid, "as_of_snapshot_id": None,
+                            "as_of_captured_at": None, "recent_snapshots": [], "cards": []}))
         db.flush()
         for i, (cid, cname, role) in enumerate(DEFAULT_COLUMNS):
             db.add(BoardColumn(board_id=bid, column_id=cid, name=cname, role=role, position=i))
@@ -157,3 +160,18 @@ def update_project(db: Session, project_id: str, **values) -> bool:
             setattr(proj, k, values[k])
     db.commit()
     return True
+
+
+# ---------- ความจำของงาน 2 ----------
+def load_memory(db: Session, board_id: str) -> dict | None:
+    row = db.get(BoardMemory, board_id)
+    return deepcopy(row.memory) if row else None
+
+
+def stage_memory(db: Session, board_id: str, memory: dict) -> None:
+    """เตรียมบันทึกความจำ (ยังไม่ commit) ให้ commit พร้อมกับ save_project ในธุรกรรมเดียวกัน"""
+    row = db.get(BoardMemory, board_id)
+    if row is None:
+        db.add(BoardMemory(board_id=board_id, memory=deepcopy(memory)))
+    else:
+        row.memory = deepcopy(memory)

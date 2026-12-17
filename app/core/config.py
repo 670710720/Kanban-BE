@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     secret_key: str = ""
     # วันที่อ้างอิงของตัวชี้วัด เว้นว่าง = วันนี้ (เวลาไทย) ตั้งเป็น 2026-12-15 เมื่อต้องการให้ตรงกับข้อมูลจำลอง
     as_of_date: str = ""
+    # งาน 2: เปิดใช้ต่อเมื่อพร้อม ถ้าปิดอยู่ภาพที่อัปโหลดยังเป็นตัวจำลอง
+    track2_enabled: bool = False
+    # โฟลเดอร์ราก ที่ embedding.uri ใน card-list อ้างอิง (ทั้งสามงานต้องเห็นที่เดียวกัน)
+    track2_root: str = "data"
     cors_origins: str = "http://localhost:5173"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

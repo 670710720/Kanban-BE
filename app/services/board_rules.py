@@ -77,6 +77,9 @@ def _write_decision(project, ev, status, source, reviewer):
     new = {**ev, "event_id": f"{ev['event_id']}-r", "supersedes": ev["event_id"], "recorded_at": now,
            "status": status, "decision": {"source": source, "reviewer": reviewer, "reviewed_at": now}}
     project["events"].append(new)
+    for c in _board(project)["cards"]:  # งาน 2 เก็บ event ที่รอยืนยันไว้ในการ์ด ตัดสินแล้วต้องเอาออก
+        if c.get("pending_events"):
+            c["pending_events"] = [x for x in c["pending_events"] if x.get("event_id") != ev["event_id"]]
     return new
 
 
@@ -94,6 +97,10 @@ def _undo(card, ev):
         card["state"] = "removed"
 
 
+def _color_name(color):
+    return color.get("name") if isinstance(color, dict) else color
+
+
 def _write_human(project, card, type_, at, reviewer, column_id=None, text=None):
     column_id = column_id if column_id is not None else card["column_id"]
     text = text if text is not None else card["text"]
@@ -105,7 +112,7 @@ def _write_human(project, card, type_, at, reviewer, column_id=None, text=None):
         "type": type_, "card_id": card["card_id"], "note_id": at.get("note_id"),
         "from_column_id": None if type_ == "NEW" else card["column_id"], "to_column_id": column_id,
         "text_before": None if type_ == "NEW" else card["text"], "text_after": text,
-        "color": card.get("color"),
+        "color": _color_name(card.get("color")),
         "match": None if type_ == "NEW" else {"score": 1, "method": "human"},
         "confidence": 1, "status": "applied",
         "decision": {"source": "human_corrected", "reviewer": reviewer, "reviewed_at": now},
@@ -189,8 +196,9 @@ def add_card(project, column_id, text, color, reviewer):
     if color not in COLORS:
         raise RuleError("invalid_request")
     at = _current_at(project)
-    card = {"card_id": f"card-manual-{_uid()}", "column_id": column_id, "text": value, "color": color,
-            "bbox": None, "embedding": None, "state": "active",
+    card = {"card_id": f"card-manual-{_uid()}", "column_id": column_id, "text": value,
+            "color": {"name": color, "hex": None},
+            "bbox": None, "embedding": None, "column_confidence": None, "pending_events": [], "state": "active",
             "last_seen_snapshot_id": at["snapshot_id"], "last_seen_at": at["occurred_at"]}
     _write_human(project, card, "NEW", at, reviewer)
     _board(project)["cards"].append(card)

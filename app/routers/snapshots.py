@@ -12,7 +12,9 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.routers.auth import current_user
+from app.core.config import settings
 from app.services import board_rules, repository
+from app.services.track2_service import Track2Error, run_card_list
 
 router = APIRouter(tags=["Snapshots"], dependencies=[Depends(current_user)])
 
@@ -61,7 +63,7 @@ async def upload_snapshot(project_id: str, board_id: str, file: UploadFile = Fil
 
 @router.get("/snapshots/{snapshot_id}/status")
 def snapshot_status(snapshot_id: str, db: Session = Depends(get_db)):
-    j = _jobs.get(snapshot_id)
+    j = None if settings.track2_enabled else _jobs.get(snapshot_id)
     if j is None:
         # เซิร์ฟเวอร์เพิ่งรีสตาร์ท ตัวจับเวลาหาย: ดูจากสถานะใน DB แทน
         from app.models import Snapshot
@@ -81,3 +83,15 @@ def snapshot_status(snapshot_id: str, db: Session = Depends(get_db)):
     stage = 1 if t < 1 else 2 if t < 2.5 else 3 if t < 4 else 4
     steps = ["done" if i < stage else "running" if i == stage else "waiting" for i in range(4)]
     return {"state": "done" if stage == 4 else "processing", "steps": steps, "warnings": []}
+
+
+@router.post("/projects/{project_id}/boards/{board_id}/snapshots/{snapshot_id}/card-list")
+def receive_card_list(project_id: str, board_id: str, snapshot_id: str, card_list: dict,
+                      db: Session = Depends(get_db)):
+    """งาน 1 ส่ง card-list ของภาพนี้มา -> เรียกงาน 2 -> อัปเดตกระดาน (ต้องเปิด TRACK2_ENABLED=true)"""
+    if not settings.track2_enabled:
+        raise HTTPException(status_code=404, detail="Not Found")
+    try:
+        return run_card_list(db, project_id, board_id, snapshot_id, card_list)
+    except Track2Error as e:
+        raise HTTPException(status_code=e.status, detail=e.code)
