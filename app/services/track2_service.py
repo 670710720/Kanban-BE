@@ -6,6 +6,7 @@
   result, new_memory, _, _ = process_snapshot(doc, state, memory, params, root)
   บันทึก events + สถานะใหม่ (apply_result) + ความจำ + สถานะภาพ"""
 import os
+import re
 from copy import deepcopy
 
 from sqlalchemy.orm import Session
@@ -22,18 +23,23 @@ class Track2Error(Exception):
         self.code, self.status, self.warnings = code, status, warnings or []
 
 
+def _key(x) -> str:
+    return re.sub(r"[^0-9a-zA-Zก-๙]", "", str(x or "")).lower()
+
+
 def remap_columns(doc: dict, columns: list[dict]) -> None:
-    """งาน 1 อาจตั้ง column_id ต่างจากที่ลงทะเบียนไว้ (เช่น "todo" แทน "col-todo")
-    จับคู่ตาม column_id ตรงตัวก่อน ไม่ได้ก็ตามชื่อ (ไม่สนตัวพิมพ์) ถ้าจับไม่ได้ให้ค่าว่าง (งาน 2 ถือว่าอ่านคอลัมน์ไม่ได้)"""
+    """งาน 1 อาจตั้ง column_id/ชื่อไม่เหมือนที่ลงทะเบียนไว้ (เช่น "todo" / "Todo" แทน "col-todo" / "To Do")
+    จับคู่ตามลำดับ: column_id ตรงตัว -> รหัส/ชื่อเดียวกันเมื่อตัดตัวอักษรพิเศษและช่องว่าง (ไม่สนตัวพิมพ์ ตัด "col-" ด้วย)
+    จับไม่ได้ = ค่าว่าง (งาน 2 ถือว่าอ่านคอลัมน์ไม่ได้)"""
     by_id = {c["column_id"] for c in columns}
-    by_name = {c["name"].strip().lower(): c["column_id"] for c in columns}
+    keys: dict[str, str] = {}
+    for c in columns:   # เติมจากความเฉพาะน้อยไปมาก ถ้าซ้ำให้ของแรกชนะ
+        for k in (_key(c["column_id"].removeprefix("col-")), _key(c["column_id"]), _key(c.get("name"))):
+            keys.setdefault(k, c["column_id"])
     mapping = {}
     for col in doc.get("columns", []):
         cid = col.get("column_id")
-        if cid in by_id:
-            mapping[cid] = cid
-        else:
-            mapping[cid] = by_name.get(str(col.get("name", "")).strip().lower())
+        mapping[cid] = cid if cid in by_id else keys.get(_key(cid)) or keys.get(_key(col.get("name")))
         col["column_id"] = mapping[cid]
     for c in doc.get("cards", []):
         cid = c.get("column_id")

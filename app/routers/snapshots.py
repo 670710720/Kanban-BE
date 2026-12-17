@@ -7,13 +7,13 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.routers.auth import current_user
 from app.core.config import settings
-from app.services import board_rules, repository
+from app.services import board_rules, repository, snapshot_job
 from app.services.track2_service import Track2Error, run_card_list
 
 router = APIRouter(tags=["Snapshots"], dependencies=[Depends(current_user)])
@@ -26,7 +26,7 @@ _jobs: dict[str, dict] = {}
 
 @router.post("/projects/{project_id}/boards/{board_id}/snapshots")
 async def upload_snapshot(project_id: str, board_id: str, file: UploadFile = File(...),
-                          taken_at: str = Form(...), db: Session = Depends(get_db)):
+                          taken_at: str = Form(...), background: BackgroundTasks = None, db: Session = Depends(get_db)):
     p = repository.get_project(db, project_id, for_update=True)
     if p is None or all(b["board_id"] != board_id for b in p["boards"]):
         db.rollback()
@@ -52,12 +52,17 @@ async def upload_snapshot(project_id: str, board_id: str, file: UploadFile = Fil
     snapshot_id = f"snap-{uuid.uuid4().hex[:12]}"
     UPLOAD_DIR.mkdir(exist_ok=True)
     ext = ".png" if file.content_type == "image/png" else ".jpg"
-    (UPLOAD_DIR / f"{snapshot_id}{ext}").write_bytes(content)  # ชื่อไฟล์สร้างเอง ไม่ใช้ชื่อจากผู้ใช้
+    image_path = UPLOAD_DIR / f"{snapshot_id}{ext}"
+    image_path.write_bytes(content)  # ชื่อไฟล์สร้างเอง ไม่ใช้ชื่อจากผู้ใช้
     # TODO(track2): เรียก process_snapshot(...) ของงาน 2 ตรงนี้ (แนะนำรันใน background task)
     _jobs[snapshot_id] = {"started": time.time(), "fail": "fail" in (file.filename or "").lower()}
     # บันทึกภาพลง DB (status = processing) TODO(track2): เมื่อ pipeline เสร็จให้เปลี่ยนเป็น processed / failed
     p["snapshots"].append({"snapshot_id": snapshot_id, "taken_at": taken.isoformat(), "status": "processing"})
     repository.save_project(db, p)
+    if settings.track2_enabled and settings.track1_mode:
+        # ตอบหน้าเว็บทันที แล้วรันงาน 1 -> งาน 2 เบื้องหลัง (หน้าเว็บถามสถานะต่อ)
+        background.add_task(snapshot_job.run, project_id, board_id, snapshot_id, str(image_path),
+                            file.content_type, taken.isoformat())
     return {"snapshot_id": snapshot_id}
 
 
@@ -71,10 +76,15 @@ def snapshot_status(snapshot_id: str, db: Session = Depends(get_db)):
         if row is None:
             raise HTTPException(status_code=404, detail="snapshot_not_found")
         failed = row.status == "failed"
+        st = snapshot_job.stage.get(snapshot_id)
+        if failed:
+            steps = ["done", "failed", "waiting", "waiting"]
+        elif row.status == "processed":
+            steps = ["done"] * 4
+        else:   # งาน 1 กำลังอ่านภาพ / งาน 2 กำลังจับคู่
+            steps = ["done", "done", "running", "waiting"] if st == "t2" else ["done", "running", "waiting", "waiting"]
         return {"state": "failed" if failed else "done" if row.status == "processed" else "processing",
-                "steps": ["done", "failed", "waiting", "waiting"] if failed else
-                         ["done"] * 4 if row.status == "processed" else ["done", "running", "waiting", "waiting"],
-                "warnings": []}
+                "steps": steps, "warnings": snapshot_job.errors.get(snapshot_id, [])}
     t = time.time() - j["started"]
     # TODO(track2): แทนที่การเดาด้วยเวลา ด้วยสถานะจริงของ pipeline
     if j["fail"] and t > 1.5:

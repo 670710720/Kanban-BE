@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     track2_enabled: bool = False
     # โฟลเดอร์ราก ที่ embedding.uri ใน card-list อ้างอิง (ทั้งสามงานต้องเห็นที่เดียวกัน)
     track2_root: str = "data"
+    # งาน 1: "" = ไม่เรียก (ใช้ตัวจำลองหรือยิง card-list เอง) / "http" / "python"
+    track1_mode: str = ""
+    track1_url: str = "http://localhost:8100"
+    track1_timeout: int = 600
+    track1_dir: str = "track1_service"
     cors_origins: str = "http://localhost:5173"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
