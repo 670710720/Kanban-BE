@@ -7,11 +7,11 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.routers.auth import current_user
+from app.routers.auth import current_user, require
 from app.services import board_rules as rules
 from app.services import repository
 
-router = APIRouter(tags=["Cards"], dependencies=[Depends(current_user)])
+router = APIRouter(tags=["Cards"], dependencies=[Depends(require("board_manager"))])
 
 _STATUS = {"unknown_event": 404, "unknown_card": 404, "target_card_not_found": 404,
            "event_already_reviewed": 409, "no_snapshot": 409, "only_new_can_be_merged": 422,
@@ -55,6 +55,10 @@ class CorrectBody(BaseModel):
     reviewer: str = "me"
 
 
+class EditCardBody(CorrectBody):
+    color: str | None = None  # ไม่ส่งมา = ใช้สีเดิม
+
+
 class MergeBody(BaseModel):
     target_card_id: str
     reviewer: str = "me"
@@ -89,10 +93,10 @@ def merge_event(event_id: str, body: MergeBody, user: str = Depends(current_user
 
 
 @router.patch("/projects/{project_id}/boards/{board_id}/cards/{card_id}")
-def edit_card(project_id: str, board_id: str, card_id: str, body: CorrectBody,
+def edit_card(project_id: str, board_id: str, card_id: str, body: EditCardBody,
               user: str = Depends(current_user), db: Session = Depends(get_db)):
     p = board_project(db, project_id, board_id)
-    mutate(db, p, rules.edit_card, card_id, body.column_id, body.text, user)
+    mutate(db, p, rules.edit_card, card_id, body.column_id, body.text, user, body.color)
     return {"ok": True}
 
 

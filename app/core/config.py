@@ -7,6 +7,8 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/kanban_db"
     admin_email: str = ""
     admin_password: str = ""
+    executive_email: str = ""
+    executive_password: str = ""
     secret_key: str = ""
     # วันที่อ้างอิงของตัวชี้วัด เว้นว่าง = วันนี้ (เวลาไทย) ตั้งเป็น 2026-12-15 เมื่อต้องการให้ตรงกับข้อมูลจำลอง
     as_of_date: str = ""

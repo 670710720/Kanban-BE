@@ -46,6 +46,15 @@ def remap_columns(doc: dict, columns: list[dict]) -> None:
         c["column_id"] = cid if cid in by_id else mapping.get(cid)
 
 
+def keep_colors(old_state: dict, new_state: dict) -> None:
+    """card ที่มีอยู่แล้วใช้สีเดิม (ถ้าเดิมยังไม่รู้สี ให้ใช้สีจากภาพ)"""
+    old = {c["card_id"]: c.get("color") for c in old_state["cards"]}
+    for c in new_state["cards"]:
+        color = old.get(c["card_id"])
+        if color and color.get("name") not in (None, "other"):
+            c["color"] = color
+
+
 def run_card_list(db: Session, project_id: str, board_id: str, snapshot_id: str, card_list: dict) -> dict:
     from temporal_sync.board_rules import apply_result
     from temporal_sync.config import DEFAULTS
@@ -83,6 +92,7 @@ def run_card_list(db: Session, project_id: str, board_id: str, snapshot_id: str,
         result, new_memory, _, _ = process_snapshot(
             doc, state, memory, dict(DEFAULTS), os.path.abspath(settings.track2_root), warn=warnings.append)
         new_state = apply_result(state, result, doc)
+        keep_colors(state, new_state)
     except Exception as ex:
         db.rollback()
         _mark_failed(db, project_id, snapshot_id)

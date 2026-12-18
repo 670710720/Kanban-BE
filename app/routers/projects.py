@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.routers.auth import current_user
+from app.routers.auth import current_user, require
 from app.services import repository
 from app.services.metrics_service import compute_metrics, health_summary
 
@@ -60,7 +60,7 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-@router.post("/projects")
+@router.post("/projects", dependencies=[Depends(require("board_manager"))])
 def create_project(body: NewProject, db: Session = Depends(get_db)):
     name = _clean(body.name)
     if name is None:
@@ -71,7 +71,7 @@ def create_project(body: NewProject, db: Session = Depends(get_db)):
     return {"project_id": repository.create_project(db, name, body.due_date), "name": name}
 
 
-@router.patch("/projects/{project_id}")
+@router.patch("/projects/{project_id}", dependencies=[Depends(require("board_manager"))])
 def edit_project(project_id: str, body: EditProject, db: Session = Depends(get_db)):
     name = _clean(body.name)
     if body.name is not None and name is None:
@@ -87,7 +87,7 @@ def edit_project(project_id: str, body: EditProject, db: Session = Depends(get_d
     return {"ok": True}
 
 
-@router.delete("/projects/{project_id}")
+@router.delete("/projects/{project_id}", dependencies=[Depends(require("board_manager"))])
 def delete_project(project_id: str, db: Session = Depends(get_db)):
     # ซ่อนแทนการลบจริง เพราะ event log ใช้ในงานวิจัย
     if not repository.update_project(db, project_id, deleted_at=_now()):
@@ -95,21 +95,21 @@ def delete_project(project_id: str, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
-@router.post("/projects/{project_id}/complete")
+@router.post("/projects/{project_id}/complete", dependencies=[Depends(require("executive"))])
 def complete_project(project_id: str, db: Session = Depends(get_db)):
     if not repository.update_project(db, project_id, completed_at=_now()):
         raise HTTPException(status_code=404, detail="project_not_found")
     return {"ok": True}
 
 
-@router.post("/projects/{project_id}/reopen")
+@router.post("/projects/{project_id}/reopen", dependencies=[Depends(require("executive"))])
 def reopen_project(project_id: str, db: Session = Depends(get_db)):
     if not repository.update_project(db, project_id, completed_at=None):
         raise HTTPException(status_code=404, detail="project_not_found")
     return {"ok": True}
 
 
-@router.get("/projects/{project_id}/metrics")
+@router.get("/projects/{project_id}/metrics", dependencies=[Depends(require("executive"))])
 def project_metrics(project_id: str, db: Session = Depends(get_db)):
     p = repository.get_project(db, project_id)
     if p is None:

@@ -1,10 +1,10 @@
-"""Login แบบง่าย: 1 บัญชี admin อ่านจาก .env, session เป็น cookie httpOnly ที่เซ็นด้วย SECRET_KEY"""
+"""Login แบบง่าย: บัญชีผู้ดูแลกระดาน (ADMIN_*) และผู้บริหาร (EXECUTIVE_*) อ่านจาก .env, session เป็น cookie httpOnly ที่เซ็นด้วย SECRET_KEY"""
 import base64
 import hashlib
 import hmac
 import time
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from app.core.config import settings
@@ -46,6 +46,28 @@ def current_user(request: Request) -> str:
     return email
 
 
+def _accounts() -> dict[str, tuple[str, str]]:
+    """อีเมล -> (รหัสผ่าน, role) ข้ามบัญชีที่ยังไม่ได้ตั้งค่าใน .env"""
+    rows = [
+        (settings.admin_email, settings.admin_password, "board_manager"),
+        (settings.executive_email, settings.executive_password, "executive"),
+    ]
+    return {e.strip().lower(): (p, role) for e, p, role in rows if e.strip() and p}
+
+
+def role_of(email: str) -> str | None:
+    account = _accounts().get(email.strip().lower())
+    return account[1] if account else None
+
+
+def require(*roles: str):
+    """Depends(require("executive")) = ต้องล็อกอิน และ role ต้องอยู่ในรายการ"""
+    def check(email: str = Depends(current_user)) -> None:
+        if role_of(email) not in roles:
+            raise HTTPException(status_code=403, detail="forbidden")
+    return check
+
+
 class LoginBody(BaseModel):
     email: str
     password: str
@@ -53,15 +75,15 @@ class LoginBody(BaseModel):
 
 @router.post("/auth/login")
 def login(body: LoginBody, response: Response):
-    ok_email = hmac.compare_digest(body.email.strip().lower(), settings.admin_email.lower())
-    ok_pass = hmac.compare_digest(body.password, settings.admin_password)
-    if not (ok_email and ok_pass):
+    email = body.email.strip().lower()
+    password, role = _accounts().get(email, ("", None))
+    if role is None or not hmac.compare_digest(body.password.encode(), password.encode()):
         raise HTTPException(status_code=401, detail="invalid credentials")
     response.set_cookie(
-        COOKIE_NAME, _make_token(settings.admin_email), max_age=MAX_AGE,
+        COOKIE_NAME, _make_token(email), max_age=MAX_AGE,
         httponly=True, samesite="lax", secure=settings.app_env == "production",
     )
-    return {"email": settings.admin_email}
+    return {"email": email, "role": role}
 
 
 @router.post("/auth/logout")
@@ -72,4 +94,8 @@ def logout(response: Response):
 
 @router.get("/auth/me")
 def me(request: Request):
-    return {"email": current_user(request)}
+    email = current_user(request)
+    role = role_of(email)
+    if role is None:  # บัญชีถูกเอาออกจาก .env แล้ว
+        raise HTTPException(status_code=401, detail="not authenticated")
+    return {"email": email, "role": role}

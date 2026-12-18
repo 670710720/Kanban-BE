@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 TZ = timezone(timedelta(hours=7))
-COLORS = {"yellow", "pink", "blue", "green", "orange", "purple", "white"}
+COLORS = {"yellow", "pink", "blue", "green", "orange", "purple", "white", "other"}
 _seq = itertools.count(1)
 
 
@@ -169,7 +169,7 @@ def merge(project, event_id, target_card_id, reviewer):
         at = {"snapshot_id": ev["snapshot_id"], "occurred_at": ev["occurred_at"], "note_id": ev.get("note_id")}
         _write_human(project, target, "MOVED", at, reviewer, column_id=column_id)
     if dup:
-        for k in ("bbox", "color", "embedding", "last_seen_snapshot_id", "last_seen_at"):
+        for k in ("bbox", "embedding", "last_seen_snapshot_id", "last_seen_at"):
             target[k] = dup.get(k)
         _board(project)["cards"] = [c for c in _board(project)["cards"] if c is not dup]
 
@@ -181,13 +181,17 @@ def _current_at(project):
     return {"snapshot_id": _board(project)["as_of_snapshot_id"], "occurred_at": occurred}
 
 
-def edit_card(project, card_id, column_id, text, reviewer):
+def edit_card(project, card_id, column_id, text, reviewer, color=None):
     card = _find_card(project, card_id)
     if card is None:
         raise RuleError("unknown_card")
     _check_column(project, column_id)
     value = _clean_text(text)
+    if color is not None and color not in COLORS:
+        raise RuleError("invalid_request")
     _write_changes(project, card, column_id, value, _current_at(project), reviewer)
+    if color is not None and color != _color_name(card.get("color")):
+        card["color"] = {"name": color, "hex": None}
 
 
 def add_card(project, column_id, text, color, reviewer):

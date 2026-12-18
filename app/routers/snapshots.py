@@ -11,12 +11,12 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.routers.auth import current_user
+from app.routers.auth import current_user, require
 from app.core.config import settings
 from app.services import board_rules, repository, snapshot_job
 from app.services.track2_service import Track2Error, run_card_list
 
-router = APIRouter(tags=["Snapshots"], dependencies=[Depends(current_user)])
+router = APIRouter(tags=["Snapshots"], dependencies=[Depends(require("board_manager"))])
 
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"  # อย่า commit โฟลเดอร์นี้
 ALLOWED = {"image/jpeg", "image/png"}
