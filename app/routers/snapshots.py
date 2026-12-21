@@ -4,7 +4,7 @@
 จุดที่ต้องเปลี่ยนเป็นงาน track 2 ทำเครื่องหมาย TODO(track2) ไว้"""
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
@@ -43,6 +43,10 @@ async def upload_snapshot(project_id: str, board_id: str, file: UploadFile = Fil
         taken = board_rules.parse_time(taken_at)
     except ValueError:
         raise HTTPException(status_code=422, detail="bad_taken_at")
+    # ห้ามใส่เวลาถ่ายล่วงหน้า (เผื่อนาฬิกาเครื่องคลาดเคลื่อนได้ 5 นาที)
+    if taken > datetime.now(timezone.utc) + timedelta(minutes=5):
+        db.rollback()
+        raise HTTPException(status_code=422, detail="future_taken_at")
     # ภาพต้องใหม่กว่าภาพล่าสุดที่ส่งไว้ (ไม่นับภาพที่ล้มเหลว)
     times = [board_rules.parse_time(s["taken_at"]) for s in p["snapshots"] if s["status"] != "failed"]
     if times and taken <= max(times):

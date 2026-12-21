@@ -2,7 +2,7 @@
 นิยามตามหน้าของอาจารย์: https://plearnjai.com/pm269/08-kanban.html
 ความละเอียดเวลา = 1 วัน (นับวันที่ถ่ายภาพ), นับเฉพาะ event ที่ applied หลังตัดบรรทัดที่ถูก supersedes"""
 import math
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 DEFAULT_STUCK_DAYS = 5
 MIN_STUCK_DAYS = 3
@@ -173,6 +173,17 @@ def compute_metrics(events, columns, as_of, board_state=None, cfd_days=14, weeks
     }
 
 
+def moved_in_latest_snapshot(project: dict) -> int | None:
+    """จำนวน card ที่ย้ายคอลัมน์ในภาพล่าสุด เทียบกับภาพก่อน (นับเฉพาะ applied)
+    None = มีภาพที่ประมวลผลแล้วไม่ถึง 2 ภาพ จึงไม่มีภาพก่อนให้เทียบ"""
+    snaps = [s for s in project.get("snapshots", []) if s.get("status") == "processed"]
+    if len(snaps) < 2:
+        return None
+    latest = max(snaps, key=lambda s: datetime.fromisoformat(s["taken_at"]))["snapshot_id"]
+    return len({e["card_id"] for e in effective_applied(project.get("events", []))
+                if e["type"] == "MOVED" and e.get("snapshot_id") == latest})
+
+
 def health_summary(project: dict, as_of: str) -> dict:
     """ฟิลด์สรุปต่อโครงการสำหรับหน้าภาพรวม คำนวณสดจากข้อมูล (ไม่ใช้ค่าที่เก็บไว้)
     health: no_data = ยังไม่เคยส่งภาพ / red = วันที่ไม่ส่งภาพหรือไม่ขยับ >= 6 / yellow = >= 3 / green = น้อยกว่านั้น"""
@@ -198,4 +209,5 @@ def health_summary(project: dict, as_of: str) -> dict:
         "last_movement_date": last_move, "days_since_movement": dm,
         "last_column_move_date": last_col_move, "pending_review_count": pending,
         "wip": wip, "active_cards": len(cards), "cards_by_column": by_col, "health": health,
+        "moved_in_latest_snapshot": moved_in_latest_snapshot(project),
     }
